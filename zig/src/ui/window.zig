@@ -2,15 +2,28 @@ const std = @import("std");
 const c = @cImport({
     @cInclude("gtk/gtk.h");
     @cInclude("gdk/gdkx.h");
+    @cInclude("gio/gio.h");
 });
 const core = @import("core");
 const css = @import("css.zig");
 const launch = @import("launch.zig");
 
+// Visible content size (what the rounded box actually looks like).
 const win_width: c_int = 720;
 const win_height: c_int = 480;
 const win_compact: c_int = 64; // compact = entry only, no results panel
 const debounce_ms: c_uint = 50;
+
+// The real GTK window is larger than the visible content by this much on
+// every side — CSS gives the box a matching `margin: 24px`, so the extra
+// space is transparent and exists solely for the box-shadow/glow (see
+// css.zig) to render into without being clipped at the window's edge.
+// Every actual window-sizing/positioning call below uses the *_outer
+// variants, not the plain win_* content-size constants.
+const shadow_margin: c_int = 24;
+const win_width_outer: c_int = win_width + 2 * shadow_margin;
+const win_height_outer: c_int = win_height + 2 * shadow_margin;
+const win_compact_outer: c_int = win_compact + 2 * shadow_margin;
 
 // GTK's `#define TRUE !FALSE` translates through @cImport as a `bool`
 // (since `!=`/`!` produce bool), while `FALSE` translates as `c_int` —
@@ -108,7 +121,7 @@ pub const App = struct {
         c.gtk_widget_set_no_show_all(self.hint_sep, GTRUE);
         c.gtk_widget_set_no_show_all(self.hint_bar, GTRUE);
         c.gtk_widget_show_all(self.win);
-        c.gtk_window_resize(@ptrCast(self.win), win_width, win_compact);
+        c.gtk_window_resize(@ptrCast(self.win), win_width_outer, win_compact_outer);
         self.positionTop();
         if (timestamp != 0) {
             c.gtk_window_present_with_time(@ptrCast(self.win), timestamp);
@@ -148,8 +161,11 @@ pub const App = struct {
         if (geom.width == 0) c.gdk_monitor_get_geometry(mon, &geom);
         if (geom.width == 0) return;
 
-        const x = geom.x + @divTrunc(geom.width - win_width, 2);
-        const y = geom.y + top_offset;
+        const x = geom.x + @divTrunc(geom.width - win_width_outer, 2);
+        // Shift up by shadow_margin so the *visible* box (inset by that
+        // much within the larger outer window) still lands at top_offset
+        // from the workarea top, matching the pre-shadow visual position.
+        const y = geom.y + top_offset - shadow_margin;
         c.gtk_window_move(@ptrCast(self.win), x, y);
     }
 
@@ -165,7 +181,7 @@ pub const App = struct {
         const win = c.gtk_window_new(c.GTK_WINDOW_TOPLEVEL) orelse return error.GtkInitFailed;
         self.win = win;
         c.gtk_window_set_title(@ptrCast(win), "chriscast");
-        c.gtk_window_set_default_size(@ptrCast(win), win_width, win_compact);
+        c.gtk_window_set_default_size(@ptrCast(win), win_width_outer, win_compact_outer);
         c.gtk_window_set_decorated(@ptrCast(win), GFALSE);
         c.gtk_window_set_resizable(@ptrCast(win), GFALSE);
         c.gtk_window_set_keep_above(@ptrCast(win), GTRUE);
@@ -284,13 +300,13 @@ pub const App = struct {
             // from the Go original, not something introduced here — Go's
             // hintBar.Show() has the exact same non-recursive gap).
             c.gtk_widget_show_all(self.hint_bar);
-            c.gtk_window_resize(@ptrCast(self.win), win_width, win_height);
+            c.gtk_window_resize(@ptrCast(self.win), win_width_outer, win_height_outer);
         } else {
             c.gtk_widget_hide(self.sep_top);
             c.gtk_widget_hide(self.scrolled);
             c.gtk_widget_hide(self.hint_sep);
             c.gtk_widget_hide(self.hint_bar);
-            c.gtk_window_resize(@ptrCast(self.win), win_width, win_compact);
+            c.gtk_window_resize(@ptrCast(self.win), win_width_outer, win_compact_outer);
         }
     }
 
@@ -566,6 +582,45 @@ fn appIconWidget(allocator: std.mem.Allocator, fi: *const core.store.FileInfo) ?
     return w;
 }
 
+/// Returns a themed icon matching `fi`'s actual file type — folders get
+/// the system "folder" icon; files go through GIO's content-type
+/// guesser (the same mime-sniffing-by-extension GTK/Nautilus use) to
+/// find the icon the desktop theme itself associates with that type
+/// (e.g. a PDF gets the real PDF-viewer icon, a .zip gets the real
+/// archive-manager icon), not a hand-picked Unicode glyph. Only needs
+/// the filename, not file content, so this works even for entries whose
+/// backing file no longer exists. Returns null on any failure — caller
+/// falls back to `glyphFor`'s Unicode glyph.
+fn fileIconWidget(allocator: std.mem.Allocator, fi: *const core.store.FileInfo) ?*c.GtkWidget {
+    const px: c_int = 24;
+
+    if (fi.is_dir) {
+        const im = c.gtk_image_new_from_icon_name("folder", c.GTK_ICON_SIZE_DND) orelse return null;
+        c.gtk_image_set_pixel_size(@ptrCast(im), px);
+        c.gtk_widget_set_halign(im, c.GTK_ALIGN_CENTER);
+        c.gtk_widget_set_size_request(im, 28, -1);
+        addClass(im, "cct-icon");
+        return im;
+    }
+
+    const base_z = allocator.dupeZ(u8, fi.base) catch return null;
+    defer allocator.free(base_z);
+
+    var uncertain: c.gboolean = 0;
+    const content_type = c.g_content_type_guess(base_z.ptr, null, 0, &uncertain) orelse return null;
+    defer c.g_free(content_type);
+
+    const gicon = c.g_content_type_get_icon(content_type) orelse return null;
+    defer c.g_object_unref(gicon);
+
+    const im = c.gtk_image_new_from_gicon(gicon, c.GTK_ICON_SIZE_DND) orelse return null;
+    c.gtk_image_set_pixel_size(@ptrCast(im), px);
+    c.gtk_widget_set_halign(im, c.GTK_ALIGN_CENTER);
+    c.gtk_widget_set_size_request(im, 28, -1);
+    addClass(im, "cct-icon");
+    return im;
+}
+
 /// Returns a small Unicode glyph chosen by file kind / extension.
 fn glyphFor(fi: *const core.store.FileInfo) [:0]const u8 {
     if (fi.is_app) return "✦";
@@ -608,7 +663,14 @@ fn buildRow(allocator: std.mem.Allocator, r: core.search.Result) *c.GtkWidget {
     const row = c.gtk_list_box_row_new() orelse @panic("gtk_list_box_row_new failed");
     const hbox = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 0) orelse @panic("gtk_box_new failed");
 
+    // Icon precedence: real .desktop app icon > themed file-type icon
+    // (matches the desktop's actual file associations) > Unicode glyph
+    // (last resort — only reached if GIO's content-type lookup itself
+    // fails, not just "unknown extension", since it classifies by mime
+    // type rather than a fixed extension list).
     if (appIconWidget(allocator, &r.file)) |icon_w| {
+        c.gtk_box_pack_start(@ptrCast(hbox), icon_w, GFALSE, GFALSE, 0);
+    } else if (fileIconWidget(allocator, &r.file)) |icon_w| {
         c.gtk_box_pack_start(@ptrCast(hbox), icon_w, GFALSE, GFALSE, 0);
     } else {
         const glyph = glyphFor(&r.file);

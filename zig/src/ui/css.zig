@@ -18,10 +18,20 @@ pub const style_css =
     \\   (confirmed via screenshot: footer text became nearly unreadable
     \\   against a dark background behind it) for no real visual gain.
     \\   Solid is the more faithful trade-off without blur support. */
+    \\/* Margin leaves transparent space inside the (larger than the visible
+    \\   box) GTK window for the shadow/glow below to actually render into
+    \\   — GTK clips drawing to a widget's own allocated box, so without
+    \\   this the shadow would just get cut off at the box's edge. See
+    \\   shadow_margin in window.zig, which sizes the real window to
+    \\   content + 2*margin so this isn't clipped. */
     \\window.cct-overlay > box {
     \\    background-color: #18181b;
     \\    border: 1px solid rgba(255, 255, 255, 0.08);
     \\    border-radius: 14px;
+    \\    margin: 24px;
+    \\    box-shadow:
+    \\        0 20px 60px rgba(0, 0, 0, 0.55),
+    \\        0 0 40px rgba(10, 132, 255, 0.12);
     \\}
     \\window.cct-overlay decoration {
     \\    background-color: transparent;
