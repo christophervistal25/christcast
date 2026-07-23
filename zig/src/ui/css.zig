@@ -1,4 +1,8 @@
-//! Direct port of internal/ui/css.go's styleCSS constant.
+//! Styling for the overlay window. Started as a direct port of Go's
+//! internal/ui/css.go; since diverged deliberately to track Raycast's
+//! actual visual language more closely (search-field icon, footer
+//! branding, icon badges, larger corner radius) — see the design spec
+//! for what changed and why.
 pub const style_css =
     \\/* Outer window is transparent so rounded corners reveal the desktop
     \\   instead of the compositor-default black square. */
@@ -7,11 +11,17 @@ pub const style_css =
     \\    font-family: -apple-system, "SF Pro Display", "Inter", "Segoe UI", "Cantarell", sans-serif;
     \\    color: #f5f5f7;
     \\}
-    \\/* Inner content box paints the actual rounded surface. */
+    \\/* Inner content box paints the actual rounded surface. Tried a
+    \\   slight alpha here to hint at Raycast's frosted-glass vibrancy;
+    \\   reverted — without real compositor backdrop-blur, flat alpha just
+    \\   lets arbitrary desktop content show through and hurts legibility
+    \\   (confirmed via screenshot: footer text became nearly unreadable
+    \\   against a dark background behind it) for no real visual gain.
+    \\   Solid is the more faithful trade-off without blur support. */
     \\window.cct-overlay > box {
-    \\    background-color: #1c1c1e;
-    \\    border: 1px solid #3a3a3c;
-    \\    border-radius: 10px;
+    \\    background-color: #18181b;
+    \\    border: 1px solid rgba(255, 255, 255, 0.08);
+    \\    border-radius: 14px;
     \\}
     \\window.cct-overlay decoration {
     \\    background-color: transparent;
@@ -27,8 +37,8 @@ pub const style_css =
     \\    border-image: none;
     \\    box-shadow: none;
     \\    outline: none;
-    \\    padding: 14px 16px;
-    \\    min-height: 48px;
+    \\    padding: 14px 18px;
+    \\    min-height: 50px;
     \\    font-size: 17px;
     \\    font-weight: 400;
     \\    caret-color: #f5f5f7;
@@ -46,12 +56,15 @@ pub const style_css =
     \\entry.cct-entry placeholder {
     \\    color: #8e8e93;
     \\}
+    \\/* Leading search-glass icon inside the field, Raycast's signature
+    \\   search-bar treatment. */
     \\entry.cct-entry image {
-    \\    color: #8e8e93;
+    \\    color: #6e6e73;
+    \\    margin-right: 4px;
     \\}
     \\
     \\separator.cct-sep {
-    \\    background-color: #2c2c2e;
+    \\    background-color: rgba(255, 255, 255, 0.08);
     \\    min-height: 1px;
     \\    margin: 0;
     \\    padding: 0;
@@ -61,18 +74,18 @@ pub const style_css =
     \\list.cct-list {
     \\    background-color: transparent;
     \\    color: #f5f5f7;
-    \\    padding: 6px 6px;
+    \\    padding: 6px 8px;
     \\}
     \\list.cct-list row {
-    \\    padding: 8px 12px;
-    \\    min-height: 52px;
+    \\    padding: 6px 10px;
+    \\    min-height: 40px;
     \\    border-radius: 8px;
     \\    margin: 1px 0;
     \\    background-color: transparent;
     \\    color: #f5f5f7;
     \\}
     \\list.cct-list row:hover {
-    \\    background-color: #2c2c2e;
+    \\    background-color: rgba(255, 255, 255, 0.06);
     \\}
     \\list.cct-list row:selected,
     \\list.cct-list row:selected:focus {
@@ -80,8 +93,25 @@ pub const style_css =
     \\    color: #ffffff;
     \\}
     \\
-    \\label.cct-base {
+    \\/* Icon slot to the left of each row. Real app icons (loaded pixbufs)
+    \\   render as-is; the glyph fallback (a plain label when no app icon
+    \\   is available) gets a tinted rounded-square "badge" background so
+    \\   it still reads as an icon rather than a stray character —
+    \\   Raycast's app icons are always full squares/squircles, never bare
+    \\   glyphs floating on the row background. */
+    \\label.cct-icon {
+    \\    background-color: rgba(255, 255, 255, 0.06);
+    \\    border-radius: 7px;
     \\    font-size: 15px;
+    \\    min-width: 22px;
+    \\    min-height: 22px;
+    \\}
+    \\list.cct-list row:selected label.cct-icon {
+    \\    background-color: rgba(255, 255, 255, 0.16);
+    \\}
+    \\
+    \\label.cct-base {
+    \\    font-size: 14px;
     \\    font-weight: 500;
     \\    color: #f5f5f7;
     \\}
@@ -89,6 +119,17 @@ pub const style_css =
     \\    font-size: 12px;
     \\    font-weight: 400;
     \\    color: #8e8e93;
+    \\}
+    \\/* Trailing type chip ("Application" / "Folder" / "PDF" / ...) —
+    \\   Raycast shows this on the far right of every row. */
+    \\label.cct-kind {
+    \\    font-size: 11px;
+    \\    font-weight: 400;
+    \\    color: #8e8e93;
+    \\    margin-left: 10px;
+    \\}
+    \\list.cct-list row:selected label.cct-kind {
+    \\    color: rgba(255, 255, 255, 0.85);
     \\}
     \\list.cct-list row:selected label.cct-base {
     \\    color: #ffffff;
@@ -105,10 +146,20 @@ pub const style_css =
     \\
     \\box.cct-hint-bar,
     \\.cct-hint-bar {
-    \\    background-color: #2c2c2e;
-    \\    border-top: 1px solid #3a3a3c;
+    \\    background-color: rgba(255, 255, 255, 0.03);
+    \\    border-top: 1px solid rgba(255, 255, 255, 0.08);
     \\    min-height: 36px;
     \\    padding: 6px 12px;
+    \\}
+    \\
+    \\/* Bottom-left app identity — every Raycast surface anchors an
+    \\   icon+name in this corner, with contextual actions on the right
+    \\   (already handled by .cct-hint below). */
+    \\label.cct-brand,
+    \\.cct-brand {
+    \\    color: #8e8e93;
+    \\    font-size: 12px;
+    \\    font-weight: 500;
     \\}
     \\
     \\label.cct-hint,
@@ -121,7 +172,7 @@ pub const style_css =
     \\.cct-hint .key {
     \\    font-family: "SF Mono", "JetBrains Mono", "Menlo", "Consolas", monospace;
     \\    color: #f5f5f7;
-    \\    background-color: #3a3a3c;
+    \\    background-color: rgba(255, 255, 255, 0.1);
     \\    padding: 1px 6px;
     \\    border-radius: 4px;
     \\    margin-right: 4px;

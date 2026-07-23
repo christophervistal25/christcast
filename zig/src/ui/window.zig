@@ -191,6 +191,10 @@ pub const App = struct {
         self.entry = entry;
         c.gtk_entry_set_placeholder_text(@ptrCast(entry), "Search files…");
         c.gtk_entry_set_has_frame(@ptrCast(entry), GFALSE);
+        // Leading search-glass icon — Raycast's search bar always has one;
+        // symbolic icon name is themeable (follows the system icon theme's
+        // colors via the "entry.cct-entry image" CSS rule above).
+        c.gtk_entry_set_icon_from_icon_name(@ptrCast(entry), c.GTK_ENTRY_ICON_PRIMARY, "edit-find-symbolic");
         addClass(entry, "cct-entry");
         c.gtk_box_pack_start(@ptrCast(box), entry, GFALSE, GFALSE, 0);
 
@@ -221,6 +225,15 @@ pub const App = struct {
         const hint_bar = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 0) orelse return error.GtkInitFailed;
         addClass(hint_bar, "cct-hint-bar");
         self.hint_bar = hint_bar;
+
+        // Bottom-left app identity, Raycast-footer style — actions stay
+        // right-aligned via hint_inner below, which fills the remaining
+        // space and right-aligns its own children.
+        if (c.gtk_label_new("chriscast")) |brand| {
+            addClass(brand, "cct-brand");
+            c.gtk_widget_set_halign(brand, c.GTK_ALIGN_START);
+            c.gtk_box_pack_start(@ptrCast(hint_bar), brand, GFALSE, GFALSE, 4);
+        }
 
         const hint_inner = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 0) orelse return error.GtkInitFailed;
         c.gtk_widget_set_halign(hint_inner, c.GTK_ALIGN_END);
@@ -259,7 +272,18 @@ pub const App = struct {
             c.gtk_widget_show(self.sep_top);
             c.gtk_widget_show(self.scrolled);
             c.gtk_widget_show(self.hint_sep);
-            c.gtk_widget_show(self.hint_bar);
+            // hint_bar specifically needs the recursive form: its
+            // children (brand label, hint_inner, the individual hint
+            // labels) were never shown by the initial gtk_widget_show_all
+            // on the window, since hint_bar's own no_show_all=TRUE at
+            // that time blocked that call from recursing into it at all —
+            // and plain gtk_widget_show() only sets hint_bar's own
+            // visibility, not its descendants'. Without this, the footer
+            // silently renders as an empty bar forever (confirmed via
+            // screenshot: this was a real, pre-existing bug carried over
+            // from the Go original, not something introduced here — Go's
+            // hintBar.Show() has the exact same non-recursive gap).
+            c.gtk_widget_show_all(self.hint_bar);
             c.gtk_window_resize(@ptrCast(self.win), win_width, win_height);
         } else {
             c.gtk_widget_hide(self.sep_top);
@@ -567,6 +591,19 @@ fn glyphFor(fi: *const core.store.FileInfo) [:0]const u8 {
     return "·";
 }
 
+/// Returns the row's trailing kind tag ("Application" / "Folder" / an
+/// uppercased extension like "PDF", or "File" with none) — writes into
+/// `buf` and returns a slice of it, since the extension case needs to be
+/// transformed rather than returned as a static literal like `glyphFor`.
+fn kindLabelFor(buf: *[16]u8, fi: *const core.store.FileInfo) []const u8 {
+    if (fi.is_app) return "Application";
+    if (fi.is_dir) return "Folder";
+    const dot = std.mem.lastIndexOfScalar(u8, fi.path, '.') orelse return "File";
+    const ext_raw = fi.path[dot + 1 ..];
+    if (ext_raw.len == 0 or ext_raw.len > buf.len) return "File";
+    return std.ascii.upperString(buf[0..ext_raw.len], ext_raw);
+}
+
 fn buildRow(allocator: std.mem.Allocator, r: core.search.Result) *c.GtkWidget {
     const row = c.gtk_list_box_row_new() orelse @panic("gtk_list_box_row_new failed");
     const hbox = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 0) orelse @panic("gtk_box_new failed");
@@ -610,6 +647,22 @@ fn buildRow(allocator: std.mem.Allocator, r: core.search.Result) *c.GtkWidget {
     }
 
     c.gtk_box_pack_start(@ptrCast(hbox), vbox, GTRUE, GTRUE, 0);
+
+    // Right-aligned kind tag ("Application" / "Folder" / "PDF" / ...) —
+    // a small muted chip on the trailing edge of the row is a
+    // long-standing Raycast convention for showing an item's type at a
+    // glance without needing to read the path.
+    var kind_buf: [16]u8 = undefined;
+    const kind = kindLabelFor(&kind_buf, &r.file);
+    if (allocator.dupeZ(u8, kind) catch null) |kind_z| {
+        defer allocator.free(kind_z);
+        if (c.gtk_label_new(kind_z.ptr)) |kind_lbl| {
+            c.gtk_widget_set_halign(kind_lbl, c.GTK_ALIGN_END);
+            addClass(kind_lbl, "cct-kind");
+            c.gtk_box_pack_end(@ptrCast(hbox), kind_lbl, GFALSE, GFALSE, 0);
+        }
+    }
+
     c.gtk_container_add(@ptrCast(row), hbox);
     return row;
 }
