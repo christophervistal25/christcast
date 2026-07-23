@@ -1,3 +1,11 @@
+```
+        __         _                      __
+  _____/ /_  _____(_)_____________ ______/ /_
+ / ___/ __ \/ ___/ / ___/ ___/ __ `/ ___/ __/
+/ /__/ / / / /  / (__  ) /__/ /_/ (__  ) /_
+\___/_/ /_/_/  /_/____/\___/\__,_/____/\__/
+```
+
 # chriscast
 
 A Raycast-style file launcher for Linux. Zig core + daemon + GTK3 overlay, sub-2ms search against 550K+ files once the daemon is warm.
@@ -23,7 +31,8 @@ Design decisions and what changed vs. the Go original are written up in [`docs/s
 - Path-prefix browse mode: type `/var/www/html` to walk a directory directly.
 - XDG `.desktop` application search, mixed into file results with real app icons.
 - File-type icons via GIO content-type detection (the same mechanism GTK/Nautilus use) — a PDF gets the real PDF-viewer icon, a `.zip` gets the real archive-manager icon.
-- GTK3 overlay window with global hotkey (default `Ctrl+Space`), drop shadow + ambient glow, and a settings dialog (hotkey/scopes/excludes/scan flags) behind the gear icon.
+- GTK3 overlay window with global hotkey (default `Ctrl+Space`) and a settings dialog (hotkey/scopes/excludes/scan flags) behind the gear icon.
+- "Open with…" picker (`Ctrl+E`): search installed apps and launch the selected file/directory with whichever one you pick, instead of the default handler.
 - IPC query support: `chriscast-core query <text>` can ask a running daemon to search without opening the overlay — a capability the Go original never had.
 - TOML configuration with scopes, excludes, symlink and hidden-file controls.
 - `chriscast-core` (the headless CLI/daemon) cross-compiles for Windows with zero extra toolchain — see [Platform support](#platform-support).
@@ -177,6 +186,7 @@ hotkey          = "ctrl+space"
 | `Enter`        | Open the selected file/directory, or launch the selected app.   |
 | `Ctrl+Enter`   | Reveal parent directory in the file manager.                    |
 | `Ctrl+O`       | Open a terminal in the selected item's directory.                |
+| `Ctrl+E`       | Open with… — search installed apps, launch the selection with the one you pick. |
 | `Ctrl+C`       | Copy absolute path to clipboard (when no text is selected).     |
 
 ## Platform support
