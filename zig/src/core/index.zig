@@ -5,6 +5,7 @@ const trigram_mod = @import("trigram.zig");
 const normalize = @import("normalize.zig");
 const config = @import("config.zig");
 const scanner = @import("scanner.zig");
+const apps = @import("apps.zig");
 
 /// In-memory search index. Only Store is persisted; trie + trigram are
 /// rebuilt on load from Store entries — keeps the on-disk format simple.
@@ -125,14 +126,27 @@ fn buildVisit(ctx_ptr: *anyopaque, fi: store.FileInfoIn) void {
     }
 }
 
-/// Builds the index from the configured scopes. Note: this does not yet
-/// index XDG `.desktop` applications (Go's `apps.Scan()` equivalent) —
-/// deferred per the design spec's non-goals as a separable fast-follow.
+/// Builds the index from the configured scopes, then indexes installed
+/// XDG applications alongside files (matches Go's `ix.Build`, which
+/// upserts `apps.Scan()` results after the file scan).
 pub fn build(ix: *Index, cfg: *const config.Config, progress: ?*const fn (n: usize) void) !scanner.Stats {
     var ctx = BuildCtx{ .ix = ix, .progress = progress, .key_arena = std.heap.ArenaAllocator.init(ix.allocator) };
     defer ctx.key_arena.deinit();
     const stats = try scanner.scan(ix.allocator, cfg, .{ .ctx = &ctx, .call = buildVisit });
     if (ctx.err) |err| return err;
+
+    const app_entries = try apps.scan(ix.allocator);
+    defer apps.freeAppEntries(ix.allocator, app_entries);
+    for (app_entries) |e| {
+        try ix.upsert(.{
+            .path = e.path,
+            .base = e.name,
+            .mod_time = e.mod_time,
+            .is_app = true,
+            .icon = e.icon,
+        });
+    }
+
     return stats;
 }
 

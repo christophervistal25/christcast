@@ -1,5 +1,6 @@
 //! Public API surface of the chriscast-core library.
 pub const codepoints = @import("codepoints.zig");
+pub const apps = @import("apps.zig");
 pub const normalize = @import("normalize.zig");
 pub const score = @import("score.zig");
 pub const store = @import("store.zig");
