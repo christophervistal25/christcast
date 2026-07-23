@@ -147,9 +147,9 @@ fn addInstallUserStep(b: *std.Build) void {
         \\mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
         \\install -m755 zig-out/bin/chriscast-core "$HOME/.local/bin/chriscast-core"
         \\if [ -f zig-out/bin/chriscast ]; then install -m755 zig-out/bin/chriscast "$HOME/.local/bin/chriscast"; fi
-        \\cp dist/chriscast.service "$HOME/.config/systemd/user/chriscast.service"
-        \\cp dist/chriscast.desktop "$HOME/.local/share/applications/chriscast.desktop"
-        \\cp dist/chriscast.svg "$HOME/.local/share/icons/hicolor/scalable/apps/chriscast.svg"
+        \\cp ../dist/chriscast.service "$HOME/.config/systemd/user/chriscast.service"
+        \\cp ../dist/chriscast.desktop "$HOME/.local/share/applications/chriscast.desktop"
+        \\cp ../dist/chriscast.svg "$HOME/.local/share/icons/hicolor/scalable/apps/chriscast.svg"
         \\update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
         \\gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
         \\echo "Installed to ~/.local/bin, desktop entry + systemd unit installed."
