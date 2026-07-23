@@ -11,17 +11,6 @@ const win_height: c_int = 480;
 const win_compact: c_int = 64; // compact = entry only, no results panel
 const debounce_ms: c_uint = 50;
 
-// The real GTK window is larger than the visible content by this much on
-// every side — CSS gives the box a matching `margin: 24px`, so the extra
-// space is transparent and exists solely for the box-shadow/glow (see
-// css.zig) to render into without being clipped at the window's edge.
-// Every actual window-sizing/positioning call below uses the *_outer
-// variants, not the plain win_* content-size constants.
-const shadow_margin: c_int = 24;
-const win_width_outer: c_int = win_width + 2 * shadow_margin;
-const win_height_outer: c_int = win_height + 2 * shadow_margin;
-const win_compact_outer: c_int = win_compact + 2 * shadow_margin;
-
 // GTK's `#define TRUE !FALSE` translates through @cImport as a `bool`
 // (since `!=`/`!` produce bool), while `FALSE` translates as `c_int` —
 // an inconsistent pair that breaks passing GTRUE anywhere a `gboolean`
@@ -67,6 +56,12 @@ pub const App = struct {
     pending: c.guint = 0,
     daemon: bool = false,
     expanded: bool = false,
+    // "open with…" picker state: while in `.open_with`, the entry/list
+    // search installed apps instead of files, and `open_with_target`
+    // (owned, dupe'd from the result the user pressed Ctrl+E on) holds
+    // the path that gets passed to whichever app is chosen.
+    mode: enum { normal, open_with } = .normal,
+    open_with_target: []u8 = &.{},
     // GNOME/Mutter's focus-stealing prevention can (and, during testing,
     // reliably did) deny a just-mapped window real input focus, in which
     // case GTK still fires a focus-out-event almost immediately — not
@@ -97,6 +92,7 @@ pub const App = struct {
     /// touching shared state.
     pub fn deinit(self: *App) void {
         core.search.freeResults(self.allocator, self.results);
+        if (self.open_with_target.len > 0) self.allocator.free(self.open_with_target);
         self.allocator.destroy(self);
     }
 
@@ -114,6 +110,7 @@ pub const App = struct {
     /// honor the focus request and don't apply focus-steal prevention.
     pub fn showAt(self: *App, timestamp: u32) void {
         self.has_focus = false; // haven't (re-)confirmed focus for this show yet
+        self.exitOpenWith();
         c.gtk_entry_set_text(@ptrCast(self.entry), "");
         core.search.freeResults(self.allocator, self.results);
         self.results = &.{};
@@ -125,7 +122,7 @@ pub const App = struct {
         c.gtk_widget_set_no_show_all(self.hint_sep, GTRUE);
         c.gtk_widget_set_no_show_all(self.hint_bar, GTRUE);
         c.gtk_widget_show_all(self.win);
-        c.gtk_window_resize(@ptrCast(self.win), win_width_outer, win_compact_outer);
+        c.gtk_window_resize(@ptrCast(self.win), win_width, win_compact);
         self.positionTop();
         if (timestamp != 0) {
             c.gtk_window_present_with_time(@ptrCast(self.win), timestamp);
@@ -165,11 +162,8 @@ pub const App = struct {
         if (geom.width == 0) c.gdk_monitor_get_geometry(mon, &geom);
         if (geom.width == 0) return;
 
-        const x = geom.x + @divTrunc(geom.width - win_width_outer, 2);
-        // Shift up by shadow_margin so the *visible* box (inset by that
-        // much within the larger outer window) still lands at top_offset
-        // from the workarea top, matching the pre-shadow visual position.
-        const y = geom.y + top_offset - shadow_margin;
+        const x = geom.x + @divTrunc(geom.width - win_width, 2);
+        const y = geom.y + top_offset;
         c.gtk_window_move(@ptrCast(self.win), x, y);
     }
 
@@ -185,7 +179,7 @@ pub const App = struct {
         const win = c.gtk_window_new(c.GTK_WINDOW_TOPLEVEL) orelse return error.GtkInitFailed;
         self.win = win;
         c.gtk_window_set_title(@ptrCast(win), "chriscast");
-        c.gtk_window_set_default_size(@ptrCast(win), win_width_outer, win_compact_outer);
+        c.gtk_window_set_default_size(@ptrCast(win), win_width, win_compact);
         c.gtk_window_set_decorated(@ptrCast(win), GFALSE);
         c.gtk_window_set_resizable(@ptrCast(win), GFALSE);
         c.gtk_window_set_keep_above(@ptrCast(win), GTRUE);
@@ -200,7 +194,6 @@ pub const App = struct {
             const visual = c.gdk_screen_get_rgba_visual(screen);
             if (visual != null) c.gtk_widget_set_visual(win, visual);
         }
-        c.gtk_widget_set_app_paintable(win, GTRUE);
 
         try loadCSS();
 
@@ -260,7 +253,7 @@ pub const App = struct {
 
         const hint_inner = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 0) orelse return error.GtkInitFailed;
         c.gtk_widget_set_halign(hint_inner, c.GTK_ALIGN_END);
-        const hints = [_][:0]const u8{ "↵  open", "Ctrl+↵  reveal", "Ctrl+O  terminal", "Ctrl+C  copy path", "Esc  close" };
+        const hints = [_][:0]const u8{ "↵  open", "Ctrl+↵  reveal", "Ctrl+O  terminal", "Ctrl+E  open with…", "Ctrl+C  copy path", "Esc  close" };
         for (hints) |h| {
             const lbl = c.gtk_label_new(h.ptr) orelse continue;
             addClass(lbl, "cct-hint");
@@ -308,13 +301,13 @@ pub const App = struct {
             // from the Go original, not something introduced here — Go's
             // hintBar.Show() has the exact same non-recursive gap).
             c.gtk_widget_show_all(self.hint_bar);
-            c.gtk_window_resize(@ptrCast(self.win), win_width_outer, win_height_outer);
+            c.gtk_window_resize(@ptrCast(self.win), win_width, win_height);
         } else {
             c.gtk_widget_hide(self.sep_top);
             c.gtk_widget_hide(self.scrolled);
             c.gtk_widget_hide(self.hint_sep);
             c.gtk_widget_hide(self.hint_bar);
-            c.gtk_window_resize(@ptrCast(self.win), win_width_outer, win_compact_outer);
+            c.gtk_window_resize(@ptrCast(self.win), win_width, win_compact);
         }
     }
 
@@ -338,6 +331,13 @@ pub const App = struct {
         const text = std.mem.span(c.gtk_entry_get_text(@ptrCast(self.entry)));
         core.search.freeResults(self.allocator, self.results);
         self.results = &.{};
+        if (self.mode == .open_with) {
+            // Empty query still lists every installed app — unlike the
+            // normal file search, an empty picker isn't useful.
+            self.results = core.search.searchApps(self.allocator, self.ix, text, @intCast(self.cfg.max_results)) catch &.{};
+            self.renderList();
+            return;
+        }
         if (text.len == 0) {
             self.clearList();
             self.setExpanded(false);
@@ -388,11 +388,21 @@ pub const App = struct {
 
     fn onActivate(self: *App) void {
         const row = c.gtk_list_box_get_selected_row(@ptrCast(self.list)) orelse return;
-        self.openIndex(c.gtk_list_box_row_get_index(row));
+        self.chooseIndex(c.gtk_list_box_row_get_index(row));
     }
 
     fn onRowActivated(self: *App, row: *c.GtkListBoxRow) void {
-        self.openIndex(c.gtk_list_box_row_get_index(row));
+        self.chooseIndex(c.gtk_list_box_row_get_index(row));
+    }
+
+    /// Dispatches Enter/double-click on a row according to the current
+    /// mode — a normal open, or (while in the "open with…" picker)
+    /// picking the app to open `open_with_target` with.
+    fn chooseIndex(self: *App, i: c_int) void {
+        switch (self.mode) {
+            .normal => self.openIndex(i),
+            .open_with => self.pickAppIndex(i),
+        }
     }
 
     fn openIndex(self: *App, i: c_int) void {
@@ -403,6 +413,37 @@ pub const App = struct {
         } else {
             launch.open(self.allocator, fi.path);
         }
+        self.quitOrHide();
+    }
+
+    /// Enters the "open with…" picker for the result at `i`: remembers
+    /// its path as the open target, then switches the entry/list over to
+    /// searching installed apps instead of files.
+    fn enterOpenWith(self: *App, i: c_int) void {
+        if (i < 0 or @as(usize, @intCast(i)) >= self.results.len) return;
+        const target = self.allocator.dupe(u8, self.results[@intCast(i)].file.path) catch return;
+        if (self.open_with_target.len > 0) self.allocator.free(self.open_with_target);
+        self.open_with_target = target;
+        self.mode = .open_with;
+        c.gtk_entry_set_placeholder_text(@ptrCast(self.entry), "Open with…");
+        c.gtk_entry_set_text(@ptrCast(self.entry), "");
+        self.runQuery();
+    }
+
+    /// Leaves the "open with…" picker, restoring normal file search.
+    /// Safe to call even when already in normal mode (e.g. from showAt).
+    fn exitOpenWith(self: *App) void {
+        if (self.open_with_target.len > 0) self.allocator.free(self.open_with_target);
+        self.open_with_target = &.{};
+        self.mode = .normal;
+        c.gtk_entry_set_placeholder_text(@ptrCast(self.entry), "Search files…");
+    }
+
+    fn pickAppIndex(self: *App, i: c_int) void {
+        if (i < 0 or @as(usize, @intCast(i)) >= self.results.len) return;
+        const app_path = self.results[@intCast(i)].file.path;
+        launch.launchAppWith(self.allocator, app_path, self.open_with_target);
+        self.exitOpenWith();
         self.quitOrHide();
     }
 
@@ -418,6 +459,12 @@ pub const App = struct {
         const fi = &self.results[@intCast(i)].file;
         const dir = if (fi.is_dir) fi.path else (std.fs.path.dirname(fi.path) orelse "/");
         launch.openTerminal(self.allocator, dir);
+        self.quitOrHide();
+    }
+
+    fn editorIndex(self: *App, i: c_int) void {
+        if (i < 0 or @as(usize, @intCast(i)) >= self.results.len) return;
+        launch.openInEditor(self.allocator, self.results[@intCast(i)].file.path);
         self.quitOrHide();
     }
 
@@ -438,7 +485,13 @@ pub const App = struct {
 
         switch (val) {
             c.GDK_KEY_Escape => {
-                self.quitOrHide();
+                if (self.mode == .open_with) {
+                    self.exitOpenWith();
+                    c.gtk_entry_set_text(@ptrCast(self.entry), "");
+                    self.runQuery();
+                } else {
+                    self.quitOrHide();
+                }
                 return GTRUE;
             },
             c.GDK_KEY_Down => {
@@ -469,13 +522,27 @@ pub const App = struct {
             c.GDK_KEY_Return, c.GDK_KEY_KP_Enter => {
                 const row = c.gtk_list_box_get_selected_row(@ptrCast(self.list)) orelse return GTRUE;
                 const idx = c.gtk_list_box_row_get_index(row);
-                if (ctrl) self.revealIndex(idx) else self.openIndex(idx);
+                if (self.mode == .open_with) {
+                    self.pickAppIndex(idx);
+                } else if (ctrl) {
+                    self.revealIndex(idx);
+                } else {
+                    self.openIndex(idx);
+                }
                 return GTRUE;
             },
             c.GDK_KEY_o, c.GDK_KEY_O => {
-                if (ctrl) {
+                if (ctrl and self.mode == .normal) {
                     if (c.gtk_list_box_get_selected_row(@ptrCast(self.list))) |row| {
                         self.terminalIndex(c.gtk_list_box_row_get_index(row));
+                        return GTRUE;
+                    }
+                }
+            },
+            c.GDK_KEY_e, c.GDK_KEY_E => {
+                if (ctrl and self.mode == .normal) {
+                    if (c.gtk_list_box_get_selected_row(@ptrCast(self.list))) |row| {
+                        self.enterOpenWith(c.gtk_list_box_row_get_index(row));
                         return GTRUE;
                     }
                 }

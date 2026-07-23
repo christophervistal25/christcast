@@ -128,12 +128,39 @@ const ResultHeap = std.PriorityQueue(ScoredResult, void, lessScore);
 /// If `q` contains '/', secondary path-token scoring is also applied.
 pub fn search(allocator: std.mem.Allocator, ix: *index_mod.Index, q: []const u8, limit: usize) ![]Result {
     if (q.len == 0) return &.{};
+    return searchImpl(allocator, ix, q, limit, false);
+}
 
+/// Like `search`, but restricted to installed applications (is_app
+/// entries) — powers the "open with…" picker. An empty query lists
+/// every installed app (up to `limit`) instead of returning nothing,
+/// since the picker should show something the instant it opens, before
+/// the user has typed anything to narrow it down.
+pub fn searchApps(allocator: std.mem.Allocator, ix: *index_mod.Index, q: []const u8, limit: usize) ![]Result {
+    if (q.len == 0) {
+        ix.mu.lockShared();
+        defer ix.mu.unlockShared();
+        var out = std.ArrayList(Result).init(allocator);
+        errdefer {
+            for (out.items) |r| freeOne(allocator, r);
+            out.deinit();
+        }
+        for (ix.store.files.items) |fi| {
+            if (fi.path.len == 0 or !fi.is_app) continue;
+            try out.append(.{ .file = try dupeFileInfo(allocator, &fi), .score = 0 });
+            if (out.items.len >= limit) break;
+        }
+        return out.toOwnedSlice();
+    }
+    return searchImpl(allocator, ix, q, limit, true);
+}
+
+fn searchImpl(allocator: std.mem.Allocator, ix: *index_mod.Index, q: []const u8, limit: usize, apps_only: bool) ![]Result {
     ix.mu.lockShared();
     defer ix.mu.unlockShared();
 
     // Directory-browse mode: query is an absolute path to an existing dir.
-    if (q[0] == '/') {
+    if (!apps_only and q[0] == '/') {
         const dir = std.mem.trimRight(u8, q, "/");
         const dir_path = if (dir.len == 0) "/" else dir;
         if (ix.store.idByPath(dir_path)) |id| {
@@ -185,6 +212,7 @@ pub fn search(allocator: std.mem.Allocator, ix: *index_mod.Index, q: []const u8,
     var it = seen.keyIterator();
     while (it.next()) |id_ptr| {
         const fi = ix.store.get(id_ptr.*) orelse continue;
+        if (apps_only and !fi.is_app) continue;
         var s = try scoreFile(scratch, fi, sc.score_query, sc.case_sensitive, path_query);
         if (s <= 0) continue;
         s += recencyBoost(fi.mod_time, now);
@@ -393,6 +421,32 @@ test "upsert remove via search" {
         defer freeResults(t.allocator, got);
         try t.expectEqual(@as(usize, 0), got.len);
     }
+}
+
+test "searchApps filters to is_app entries only" {
+    var ix = try newIxWith(t.allocator, &.{
+        .{ .path = "/home/u/code/project", .base = "project", .is_dir = true },
+        .{ .path = "/usr/share/applications/code.desktop", .base = "Visual Studio Code", .is_app = true },
+        .{ .path = "/usr/share/applications/code-insiders.desktop", .base = "Visual Studio Code - Insiders", .is_app = true },
+    });
+    defer ix.deinit();
+    const got = try searchApps(t.allocator, &ix, "code", 10);
+    defer freeResults(t.allocator, got);
+    try t.expectEqual(@as(usize, 2), got.len);
+    for (got) |r| try t.expect(r.file.is_app);
+}
+
+test "searchApps with empty query lists all apps" {
+    var ix = try newIxWith(t.allocator, &.{
+        .{ .path = "/home/u/notes.txt", .base = "notes.txt" },
+        .{ .path = "/usr/share/applications/a.desktop", .base = "App A", .is_app = true },
+        .{ .path = "/usr/share/applications/b.desktop", .base = "App B", .is_app = true },
+    });
+    defer ix.deinit();
+    const got = try searchApps(t.allocator, &ix, "", 10);
+    defer freeResults(t.allocator, got);
+    try t.expectEqual(@as(usize, 2), got.len);
+    for (got) |r| try t.expect(r.file.is_app);
 }
 
 test "live readdir fallback" {

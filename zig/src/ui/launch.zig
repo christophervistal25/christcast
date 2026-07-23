@@ -130,6 +130,97 @@ pub fn launchApp(allocator: std.mem.Allocator, desktop_path: []const u8) void {
     };
 }
 
+/// Like `readExec`, but substitutes `target_path` (shell-quoted) for the
+/// first %f/%F/%u/%U field code instead of stripping it — or, if the
+/// Exec line has none of those codes (some apps omit them even though
+/// they take a path arg), appends it as a trailing argument. Used only
+/// by launchAppWith's manual-parse fallback path (gtk-launch/gio handle
+/// substitution themselves when available).
+fn readExecWithArg(allocator: std.mem.Allocator, desktop_path: []const u8, target_path: []const u8) !?[]u8 {
+    const file = std.fs.cwd().openFile(desktop_path, .{}) catch return null;
+    defer file.close();
+    const data = file.readToEndAlloc(allocator, 1 << 20) catch return null;
+    defer allocator.free(data);
+
+    var in_entry = false;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        if (line[0] == '[') {
+            in_entry = std.mem.eql(u8, line, "[Desktop Entry]");
+            continue;
+        }
+        if (!in_entry) continue;
+        if (std.mem.startsWith(u8, line, "Exec=")) {
+            const raw = line["Exec=".len..];
+            const quoted_target = try shQuote(allocator, target_path);
+            defer allocator.free(quoted_target);
+
+            var out = std.ArrayList(u8).init(allocator);
+            errdefer out.deinit();
+            var substituted = false;
+            var i: usize = 0;
+            while (i < raw.len) : (i += 1) {
+                const ch = raw[i];
+                if (ch == '%' and i + 1 < raw.len) {
+                    const code = raw[i + 1];
+                    i += 1;
+                    switch (code) {
+                        'f', 'F', 'u', 'U' => {
+                            try out.appendSlice(quoted_target);
+                            substituted = true;
+                        },
+                        else => {},
+                    }
+                    continue;
+                }
+                try out.append(ch);
+            }
+            if (!substituted) {
+                try out.append(' ');
+                try out.appendSlice(quoted_target);
+            }
+            const trimmed = std.mem.trim(u8, out.items, " \t");
+            const result = try allocator.dupe(u8, trimmed);
+            out.deinit();
+            return result;
+        }
+    }
+    return null;
+}
+
+/// Launches a .desktop application file with `target_path` (a file or
+/// directory) passed as its argument — the "open with…" counterpart to
+/// `launchApp`, which opens the app bare. Same launcher preference order
+/// (gtk-launch, then gio, then a manual Exec parse+substitute), since
+/// both external launchers already resolve field-code substitution,
+/// working directory, and env correctly.
+pub fn launchAppWith(allocator: std.mem.Allocator, desktop_path: []const u8, target_path: []const u8) void {
+    const base = std.fs.path.basename(desktop_path);
+    const id = if (std.mem.endsWith(u8, base, ".desktop")) base[0 .. base.len - ".desktop".len] else base;
+
+    if (findInPath(allocator, "gtk-launch")) |bin| {
+        defer allocator.free(bin);
+        if (spawnDetached(allocator, &.{ bin, id, target_path }, null)) return else |_| {}
+    }
+    if (findInPath(allocator, "gio")) |bin| {
+        defer allocator.free(bin);
+        if (spawnDetached(allocator, &.{ bin, "launch", desktop_path, target_path }, null)) return else |_| {}
+    }
+
+    const exe = (readExecWithArg(allocator, desktop_path, target_path) catch null) orelse {
+        std.log.warn("launchAppWith: no usable launcher (need gtk-launch or gio)", .{});
+        return;
+    };
+    defer allocator.free(exe);
+    const cmd = std.fmt.allocPrint(allocator, "{s} &", .{exe}) catch return;
+    defer allocator.free(cmd);
+    spawnDetached(allocator, &.{ "sh", "-c", cmd }, null) catch |err| {
+        std.log.warn("launchAppWith fallback: {}", .{err});
+    };
+}
+
 const TerminalCandidate = struct {
     bin: []const u8,
     /// Builds argv (excluding the binary itself) for starting in `dir`.
@@ -323,6 +414,40 @@ test "readExec returns null with no Exec line" {
     defer t.allocator.free(path);
 
     try t.expectEqual(@as(?[]u8, null), try readExec(t.allocator, path));
+}
+
+test "readExecWithArg substitutes field code" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(.{ .sub_path = "app.desktop", .data = 
+    \\[Desktop Entry]
+    \\Type=Application
+    \\Name=Test
+    \\Exec=myapp %f
+    });
+    const path = try tmp.dir.realpathAlloc(t.allocator, "app.desktop");
+    defer t.allocator.free(path);
+
+    const exe = (try readExecWithArg(t.allocator, path, "/tmp/some file.txt")).?;
+    defer t.allocator.free(exe);
+    try t.expectEqualStrings("myapp '/tmp/some file.txt'", exe);
+}
+
+test "readExecWithArg appends target when no field code present" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(.{ .sub_path = "app.desktop", .data = 
+    \\[Desktop Entry]
+    \\Type=Application
+    \\Name=Test
+    \\Exec=myapp
+    });
+    const path = try tmp.dir.realpathAlloc(t.allocator, "app.desktop");
+    defer t.allocator.free(path);
+
+    const exe = (try readExecWithArg(t.allocator, path, "/tmp/x")).?;
+    defer t.allocator.free(exe);
+    try t.expectEqualStrings("myapp '/tmp/x'", exe);
 }
 
 test "shQuote escapes single quotes" {
