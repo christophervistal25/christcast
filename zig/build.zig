@@ -125,6 +125,91 @@ pub fn build(b: *std.Build) void {
         const run_window_test = b.addRunArtifact(window_test);
         test_step.dependOn(&run_window_test.step);
     }
+
+    addInstallUserStep(b);
+    addReleaseStep(b);
+}
+
+/// Copies the locally-built binaries plus desktop-integration files
+/// (dist/chriscast.{service,desktop,svg}) into the standard XDG user
+/// dirs — mirrors the Go Makefile's `install` target, with one
+/// deliberate omission: it does NOT run `systemctl --user enable --now`
+/// itself. Starting/enabling a background service is a user decision,
+/// not something a build step should do silently; it prints the command
+/// instead. Requires `zig build -Dui=true` to have been run first (or
+/// run together, e.g. `zig build -Dui=true install-user`) since it
+/// installs both binaries.
+fn addInstallUserStep(b: *std.Build) void {
+    const step = b.step("install-user", "Install chriscast(-core) to ~/.local/bin and desktop integration files to ~/.local/share (does not enable the systemd service)");
+    const cmd = b.addSystemCommand(&.{
+        "sh", "-c",
+        \\set -e
+        \\mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
+        \\install -m755 zig-out/bin/chriscast-core "$HOME/.local/bin/chriscast-core"
+        \\if [ -f zig-out/bin/chriscast ]; then install -m755 zig-out/bin/chriscast "$HOME/.local/bin/chriscast"; fi
+        \\cp dist/chriscast.service "$HOME/.config/systemd/user/chriscast.service"
+        \\cp dist/chriscast.desktop "$HOME/.local/share/applications/chriscast.desktop"
+        \\cp dist/chriscast.svg "$HOME/.local/share/icons/hicolor/scalable/apps/chriscast.svg"
+        \\update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+        \\gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+        \\echo "Installed to ~/.local/bin, desktop entry + systemd unit installed."
+        \\echo "To enable the daemon: systemctl --user daemon-reload && systemctl --user enable --now chriscast.service"
+        ,
+    });
+    cmd.step.dependOn(b.getInstallStep());
+    step.dependOn(&cmd.step);
+}
+
+const ReleaseTarget = struct { triple: []const u8, archive_name: []const u8 };
+const release_targets = [_]ReleaseTarget{
+    .{ .triple = "x86_64-linux-gnu", .archive_name = "linux_amd64" },
+    .{ .triple = "aarch64-linux-gnu", .archive_name = "linux_arm64" },
+};
+
+/// Cross-compiles `chriscast-core` (CLI only — matches Go's existing
+/// release precedent: the GTK UI needs GTK3/X11 dev headers present for
+/// the *target* architecture, which pkg-config-based linking can't
+/// satisfy from a single host without per-arch sysroots, so it isn't
+/// cross-compiled here either. Users who want the UI build it locally
+/// with -Dui=true, same as Go's "make build-ui" was always required for
+/// that even in the old release process). Zig can cross-compile the
+/// dependency-free core without any extra toolchain, unlike Go+cgo.
+fn addReleaseStep(b: *std.Build) void {
+    const step = b.step("release", "Cross-compile chriscast-core for linux x86_64+aarch64 and tar them into zig-out/release/");
+    for (release_targets) |rt| {
+        const query = std.Target.Query.parse(.{ .arch_os_abi = rt.triple }) catch @panic("bad target triple");
+        const rtarget = b.resolveTargetQuery(query);
+
+        const rcore_mod = b.createModule(.{
+            .root_source_file = b.path("src/core/root.zig"),
+            .target = rtarget,
+            .optimize = .ReleaseFast,
+        });
+        const rexe = b.addExecutable(.{
+            .name = "chriscast-core",
+            .root_source_file = b.path("src/cli/main.zig"),
+            .target = rtarget,
+            .optimize = .ReleaseFast,
+        });
+        rexe.root_module.addImport("core", rcore_mod);
+
+        const dest_dir = b.fmt("release/{s}", .{rt.archive_name});
+        const install = b.addInstallArtifact(rexe, .{
+            .dest_dir = .{ .override = .{ .custom = dest_dir } },
+        });
+
+        const archive_name = b.fmt("chriscast-core_{s}.tar.gz", .{rt.archive_name});
+        const tar = b.addSystemCommand(&.{
+            "tar", "-czf",
+        });
+        tar.addArg(b.fmt("zig-out/{s}/{s}", .{ dest_dir, archive_name }));
+        tar.addArg("-C");
+        tar.addArg(b.fmt("zig-out/{s}", .{dest_dir}));
+        tar.addArg("chriscast-core");
+        tar.step.dependOn(&install.step);
+
+        step.dependOn(&tar.step);
+    }
 }
 
 fn linkX11(b: *std.Build, mod: *std.Build.Module) void {
