@@ -73,6 +73,15 @@ const BuildCtx = struct {
     err: ?anyerror = null,
     count: usize = 0,
     progress: ?*const fn (n: usize) void,
+    // Scoped to the fold-key scratch buffer only, reset after every
+    // record. scanner.scan serializes all Visitor calls behind its own
+    // mutex (see scanner.zig), so a single non-thread-safe arena here is
+    // safe. Building a 500k-entry index means 500k of these small,
+    // short-lived allocations — routing them through GeneralPurposeAllocator
+    // individually was the dominant cost in early benchmarking; retaining
+    // the arena's capacity across resets turns this into near-bump-pointer
+    // allocation instead.
+    key_arena: std.heap.ArenaAllocator,
 };
 
 fn buildVisit(ctx_ptr: *anyopaque, fi: store.FileInfoIn) void {
@@ -82,11 +91,10 @@ fn buildVisit(ctx_ptr: *anyopaque, fi: store.FileInfoIn) void {
         ctx.err = err;
         return;
     };
-    const key = normalize.fold(ctx.ix.allocator, fi.base) catch |err| {
+    const key = normalize.fold(ctx.key_arena.allocator(), fi.base) catch |err| {
         ctx.err = err;
         return;
     };
-    defer ctx.ix.allocator.free(key);
     ctx.ix.trie.insert(key, id) catch |err| {
         ctx.err = err;
         return;
@@ -95,6 +103,7 @@ fn buildVisit(ctx_ptr: *anyopaque, fi: store.FileInfoIn) void {
         ctx.err = err;
         return;
     };
+    _ = ctx.key_arena.reset(.retain_capacity);
     ctx.count += 1;
     if (ctx.progress) |p| {
         if (ctx.count % 5000 == 0) p(ctx.count);
@@ -105,7 +114,8 @@ fn buildVisit(ctx_ptr: *anyopaque, fi: store.FileInfoIn) void {
 /// index XDG `.desktop` applications (Go's `apps.Scan()` equivalent) —
 /// deferred per the design spec's non-goals as a separable fast-follow.
 pub fn build(ix: *Index, cfg: *const config.Config, progress: ?*const fn (n: usize) void) !scanner.Stats {
-    var ctx = BuildCtx{ .ix = ix, .progress = progress };
+    var ctx = BuildCtx{ .ix = ix, .progress = progress, .key_arena = std.heap.ArenaAllocator.init(ix.allocator) };
+    defer ctx.key_arena.deinit();
     const stats = try scanner.scan(ix.allocator, cfg, .{ .ctx = &ctx, .call = buildVisit });
     if (ctx.err) |err| return err;
     return stats;
@@ -195,20 +205,28 @@ pub fn loadFrom(allocator: std.mem.Allocator, path: []const u8) !Index {
     var ix = try Index.init(allocator);
     errdefer ix.deinit();
 
+    // Every field of every record is read into scratch buffers that
+    // Store.add() immediately dupes into its own persistent storage — none
+    // of them need to survive past a single loop iteration. Routing
+    // per-record reads through GeneralPurposeAllocator individually (4
+    // alloc+free pairs x ~500k records) was the dominant cost of loading a
+    // large index; an arena reset every iteration keeps this to
+    // near-bump-pointer allocation while still bounding memory.
+    var scratch_arena = std.heap.ArenaAllocator.init(allocator);
+    defer scratch_arena.deinit();
+
     const count = try reader.readInt(u32, .little);
     var i: u32 = 0;
     while (i < count) : (i += 1) {
+        const scratch = scratch_arena.allocator();
         const id = try reader.readInt(u32, .little);
-        const rec_path = try readStringAlloc(allocator, reader);
-        defer allocator.free(rec_path);
-        const base = try readStringAlloc(allocator, reader);
-        defer allocator.free(base);
+        const rec_path = try readStringAlloc(scratch, reader);
+        const base = try readStringAlloc(scratch, reader);
         const mod_time = try reader.readInt(i64, .little);
         const size = try reader.readInt(i64, .little);
         const is_dir = (try reader.readByte()) != 0;
         const is_app = (try reader.readByte()) != 0;
-        const icon = try readStringAlloc(allocator, reader);
-        defer allocator.free(icon);
+        const icon = try readStringAlloc(scratch, reader);
 
         const added_id = try ix.store.add(.{
             .path = rec_path,
@@ -221,10 +239,10 @@ pub fn loadFrom(allocator: std.mem.Allocator, path: []const u8) !Index {
         });
         std.debug.assert(added_id == id);
 
-        const key = try normalize.fold(allocator, base);
-        defer allocator.free(key);
+        const key = try normalize.fold(scratch, base);
         try ix.trie.insert(key, added_id);
         try ix.trigram.insert(key, added_id);
+        _ = scratch_arena.reset(.retain_capacity);
     }
     return ix;
 }

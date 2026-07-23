@@ -129,12 +129,25 @@ pub fn search(allocator: std.mem.Allocator, ix: *index_mod.Index, q: []const u8,
         if (dirExists(dir_path)) return liveReaddir(allocator, dir_path, limit);
     }
 
-    const sc = try normalize.smartCaseQuery(allocator, q);
-    defer sc.deinit(allocator);
+    // All scratch allocation for the scoring loop below (fold/decode
+    // buffers, the candidate set, the result heap) goes through a
+    // per-query arena instead of `allocator` directly. A broad query
+    // (e.g. "readme" across a tree with thousands of README.md files)
+    // scores every candidate, each needing a couple of short-lived
+    // decode buffers — routing those through GeneralPurposeAllocator
+    // individually costs real per-op bookkeeping that dominates wall
+    // time on large candidate sets. An arena turns that into bump
+    // allocation, freed in one shot at the end. Only the final `out`
+    // slice (below) is allocated from the real `allocator`, since it
+    // outlives this call.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    const sc = try normalize.smartCaseQuery(scratch, q);
     const path_query = std.mem.indexOfScalar(u8, sc.lookup_key, '/') != null;
 
-    var seen = std.AutoHashMap(store.FileId, void).init(allocator);
-    defer seen.deinit();
+    var seen = std.AutoHashMap(store.FileId, void).init(scratch);
 
     const prefix_ids = try ix.trie.prefixIds(stripLeadingSlash(sc.lookup_key), prefix_cap);
     defer allocator.free(prefix_ids);
@@ -151,13 +164,12 @@ pub fn search(allocator: std.mem.Allocator, ix: *index_mod.Index, q: []const u8,
     }
 
     const now: i64 = std.time.timestamp();
-    var heap = ResultHeap.init(allocator, {});
-    defer heap.deinit();
+    var heap = ResultHeap.init(scratch, {});
 
     var it = seen.keyIterator();
     while (it.next()) |id_ptr| {
         const fi = ix.store.get(id_ptr.*) orelse continue;
-        var s = try scoreFile(allocator, fi, sc.score_query, sc.case_sensitive, path_query);
+        var s = try scoreFile(scratch, fi, sc.score_query, sc.case_sensitive, path_query);
         if (s <= 0) continue;
         s += recencyBoost(fi.mod_time, now);
         s += extBias(fi.base);

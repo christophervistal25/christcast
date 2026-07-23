@@ -6,8 +6,9 @@ fn printUsage() void {
         \\chriscast-core: exercises the core library end-to-end without the daemon or UI.
         \\
         \\Usage:
-        \\  chriscast-core index          build an index from config and save it
-        \\  chriscast-core search <query> load the saved index and print ranked results
+        \\  chriscast-core index               build an index from config and save it
+        \\  chriscast-core search <query>      load the saved index and print ranked results
+        \\  chriscast-core bench <query> [n]   load once, time n in-memory searches (default 1000)
         \\
     , .{});
 }
@@ -37,6 +38,36 @@ fn runIndex(allocator: std.mem.Allocator) !void {
 }
 
 fn runSearch(allocator: std.mem.Allocator, query: []const u8) !void {
+    var load_timer = try std.time.Timer.start();
+    var ix = core.index.load(allocator) catch |err| switch (err) {
+        error.FileNotFound => {
+            std.debug.print("no index found — run `chriscast-core index` first\n", .{});
+            std.process.exit(1);
+        },
+        else => return err,
+    };
+    defer ix.deinit();
+    const load_ns = load_timer.read();
+
+    var search_timer = try std.time.Timer.start();
+    const results = try core.search.search(allocator, &ix, query, 20);
+    const search_ns = search_timer.read();
+    defer core.search.freeResults(allocator, results);
+
+    for (results) |r| {
+        std.debug.print("{d}\t{s}\n", .{ r.score, r.file.path });
+    }
+    std.debug.print("\n[load: {d:.1}ms, search: {d:.3}ms]\n", .{
+        @as(f64, @floatFromInt(load_ns)) / std.time.ns_per_ms,
+        @as(f64, @floatFromInt(search_ns)) / std.time.ns_per_ms,
+    });
+}
+
+/// Loads the index once, then times `n` repeated in-memory searches for
+/// `query` — isolates real per-query latency from the CLI's one-shot
+/// index-load cost (the daemon in sub-project 2 keeps the index resident,
+/// so load cost is a one-time startup cost there, not a per-query one).
+fn runBench(allocator: std.mem.Allocator, query: []const u8, n: usize) !void {
     var ix = core.index.load(allocator) catch |err| switch (err) {
         error.FileNotFound => {
             std.debug.print("no index found — run `chriscast-core index` first\n", .{});
@@ -46,12 +77,21 @@ fn runSearch(allocator: std.mem.Allocator, query: []const u8) !void {
     };
     defer ix.deinit();
 
-    const results = try core.search.search(allocator, &ix, query, 20);
-    defer core.search.freeResults(allocator, results);
-
-    for (results) |r| {
-        std.debug.print("{d}\t{s}\n", .{ r.score, r.file.path });
+    var total_ns: u64 = 0;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var timer = try std.time.Timer.start();
+        const results = try core.search.search(allocator, &ix, query, 20);
+        total_ns += timer.read();
+        core.search.freeResults(allocator, results);
     }
+    const avg_ms = @as(f64, @floatFromInt(total_ns)) / @as(f64, @floatFromInt(n)) / std.time.ns_per_ms;
+    std.debug.print("{d} runs of search({s}) over {d} indexed entries: avg {d:.3}ms/query\n", .{
+        n,
+        query,
+        ix.store.len(),
+        avg_ms,
+    });
 }
 
 pub fn main() !void {
@@ -76,6 +116,13 @@ pub fn main() !void {
             std.process.exit(1);
         }
         try runSearch(allocator, args[2]);
+    } else if (std.mem.eql(u8, cmd, "bench")) {
+        if (args.len < 3) {
+            printUsage();
+            std.process.exit(1);
+        }
+        const n: usize = if (args.len >= 4) try std.fmt.parseInt(usize, args[3], 10) else 1000;
+        try runBench(allocator, args[2], n);
     } else {
         printUsage();
         std.process.exit(1);
