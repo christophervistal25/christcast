@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core");
 
 fn printUsage() void {
@@ -96,7 +97,21 @@ fn runBench(allocator: std.mem.Allocator, query: []const u8, n: usize) !void {
     });
 }
 
+// `daemon`/`query` are gated on a comptime-known condition (not just a
+// runtime check) so Zig's semantic analysis skips the untaken branch's
+// body entirely on non-Linux targets. That matters here specifically:
+// core.daemon (raw POSIX Sigaction) and core.watcher (raw Linux inotify
+// syscalls) don't compile for Windows at all — this build targets
+// chriscast-core's index/search/bench working cross-platform, not the
+// daemon, which stays Linux-only for now (see the design spec). Without
+// comptime pruning, main() calling into runDaemon()/runQuery() at all —
+// regardless of which branch actually runs — would force those files to
+// compile-check for every target this binary is built for.
 fn runDaemon(allocator: std.mem.Allocator) !void {
+    if (comptime builtin.os.tag != .linux) {
+        std.debug.print("daemon: not supported on this platform in this build (Linux only for now)\n", .{});
+        std.process.exit(1);
+    }
     core.daemon.run(allocator) catch |err| switch (err) {
         error.NoIndex => std.process.exit(1),
         else => return err,
@@ -104,6 +119,10 @@ fn runDaemon(allocator: std.mem.Allocator) !void {
 }
 
 fn runQuery(allocator: std.mem.Allocator, text: []const u8) !void {
+    if (comptime builtin.os.tag != .linux) {
+        std.debug.print("query: not supported on this platform in this build (Linux only for now)\n", .{});
+        std.process.exit(1);
+    }
     const sock_path = try core.ipc.socketPath(allocator);
     defer allocator.free(sock_path);
 

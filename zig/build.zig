@@ -175,10 +175,11 @@ fn addInstallUserStep(b: *std.Build) void {
     step.dependOn(&cmd.step);
 }
 
-const ReleaseTarget = struct { triple: []const u8, archive_name: []const u8 };
+const ReleaseTarget = struct { triple: []const u8, archive_name: []const u8, exe_suffix: []const u8 = "" };
 const release_targets = [_]ReleaseTarget{
     .{ .triple = "x86_64-linux-gnu", .archive_name = "linux_amd64" },
     .{ .triple = "aarch64-linux-gnu", .archive_name = "linux_arm64" },
+    .{ .triple = "x86_64-windows-gnu", .archive_name = "windows_amd64", .exe_suffix = ".exe" },
 };
 
 /// Cross-compiles `chriscast-core` (CLI only — matches Go's existing
@@ -189,8 +190,17 @@ const release_targets = [_]ReleaseTarget{
 /// with -Dui=true, same as Go's "make build-ui" was always required for
 /// that even in the old release process). Zig can cross-compile the
 /// dependency-free core without any extra toolchain, unlike Go+cgo.
+///
+/// The Windows target is index/search/bench only — `daemon`/`query`
+/// print a friendly "not supported on this platform" and exit(1) there
+/// (see the comptime gate in cli/main.zig) rather than failing to
+/// compile, since core.daemon/core.watcher use raw POSIX APIs (Sigaction,
+/// Linux inotify syscalls) with no Windows equivalent implemented yet.
+/// Confirmed via `file`: produces a real PE32+ executable; not
+/// functionally run-tested on actual Windows/Wine in this environment
+/// (neither was available) — compile-verified, not execution-verified.
 fn addReleaseStep(b: *std.Build) void {
-    const step = b.step("release", "Cross-compile chriscast-core for linux x86_64+aarch64 and tar them into zig-out/release/");
+    const step = b.step("release", "Cross-compile chriscast-core for linux x86_64+aarch64 and windows x86_64, archive into zig-out/release/");
     for (release_targets) |rt| {
         const query = std.Target.Query.parse(.{ .arch_os_abi = rt.triple }) catch @panic("bad target triple");
         const rtarget = b.resolveTargetQuery(query);
@@ -213,6 +223,7 @@ fn addReleaseStep(b: *std.Build) void {
             .dest_dir = .{ .override = .{ .custom = dest_dir } },
         });
 
+        const bin_name = b.fmt("chriscast-core{s}", .{rt.exe_suffix});
         const archive_name = b.fmt("chriscast-core_{s}.tar.gz", .{rt.archive_name});
         const tar = b.addSystemCommand(&.{
             "tar", "-czf",
@@ -220,7 +231,7 @@ fn addReleaseStep(b: *std.Build) void {
         tar.addArg(b.fmt("zig-out/{s}/{s}", .{ dest_dir, archive_name }));
         tar.addArg("-C");
         tar.addArg(b.fmt("zig-out/{s}", .{dest_dir}));
-        tar.addArg("chriscast-core");
+        tar.addArg(bin_name);
         tar.step.dependOn(&install.step);
 
         step.dependOn(&tar.step);

@@ -1,8 +1,24 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const store = @import("store.zig");
 const index_mod = @import("index.zig");
 const normalize = @import("normalize.zig");
 const score_mod = @import("score.zig");
+
+/// Same rationale/limitation as scanner.zig's lstatEntry: no direct
+/// fstatat(dirfd, name, AT_SYMLINK_NOFOLLOW) equivalent on Windows, so it
+/// falls back to statFile (follows symlinks) there.
+fn lstatEntry(dir: std.fs.Dir, name: []const u8) ?struct { mod_time: i64, size: i64 } {
+    if (builtin.os.tag == .windows) {
+        const st = dir.statFile(name) catch return null;
+        return .{
+            .mod_time = @intCast(@divTrunc(st.mtime, std.time.ns_per_s)),
+            .size = @intCast(st.size),
+        };
+    }
+    const st = std.posix.fstatat(dir.fd, name, std.posix.AT.SYMLINK_NOFOLLOW) catch return null;
+    return .{ .mod_time = @intCast(st.mtim.tv_sec), .size = st.size };
+}
 
 /// Search results own their FileInfo (duped path/base/icon) rather than
 /// pointing into the index's Store. Unlike Go, a Zig index has no GC — a
@@ -214,13 +230,13 @@ fn liveReaddir(allocator: std.mem.Allocator, dir: []const u8, limit: usize) ![]R
 
     var it = d.iterate();
     while (try it.next()) |entry| {
-        const st = std.posix.fstatat(d.fd, entry.name, std.posix.AT.SYMLINK_NOFOLLOW) catch continue;
+        const st = lstatEntry(d, entry.name) orelse continue;
         const is_dir = entry.kind == .directory;
         const full = try std.fs.path.join(allocator, &.{ dir, entry.name });
         const fi = store.FileInfo{
             .path = full,
             .base = try allocator.dupe(u8, entry.name),
-            .mod_time = @intCast(st.mtim.tv_sec),
+            .mod_time = st.mod_time,
             .size = if (is_dir) 0 else st.size,
             .is_dir = is_dir,
         };

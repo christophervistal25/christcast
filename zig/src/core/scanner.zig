@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const config = @import("config.zig");
 const store = @import("store.zig");
 
@@ -34,9 +35,41 @@ const WalkCtx = struct {
 };
 
 fn deviceOf(path: []const u8) ?u64 {
+    if (builtin.os.tag == .windows) {
+        // No cross-platform device-id in std.fs.File.Stat (it's a POSIX
+        // concept the abstraction doesn't expose), and Windows has no
+        // direct fstatat equivalent to fall back to raw syscalls for
+        // either. Returning null means the cross_device config flag is
+        // effectively always "cross" on Windows — a documented,
+        // low-impact limitation (this build targets chriscast-core's
+        // index/search working on Windows, not full parity — see the
+        // design spec).
+        return null;
+    }
     // Follows symlinks, matching Go's syscall.Stat (not Lstat).
     const st = std.posix.fstatat(std.posix.AT.FDCWD, path, 0) catch return null;
     return @intCast(st.dev);
+}
+
+/// Stats `name` within `dir` without following symlinks (matches Go's
+/// `os.Lstat`-based `e.Info()`) — used for entries scanner.zig has
+/// already classified as plain files/dirs via `entry.kind`, not
+/// symlinks themselves. Windows has no direct fstatat(dirfd, name,
+/// AT_SYMLINK_NOFOLLOW) equivalent in std, so it falls back to
+/// std.fs.Dir.statFile, which *does* follow symlinks — a known,
+/// narrow divergence (only observable for a symlink entry when
+/// follow_symlinks=true, and Windows symlinks are rare/privileged in
+/// the first place).
+fn lstatEntry(dir: std.fs.Dir, name: []const u8) ?struct { mod_time: i64, size: i64 } {
+    if (builtin.os.tag == .windows) {
+        const st = dir.statFile(name) catch return null;
+        return .{
+            .mod_time = @intCast(@divTrunc(st.mtime, std.time.ns_per_s)),
+            .size = @intCast(st.size),
+        };
+    }
+    const st = std.posix.fstatat(dir.fd, name, std.posix.AT.SYMLINK_NOFOLLOW) catch return null;
+    return .{ .mod_time = @intCast(st.mtim.tv_sec), .size = st.size };
 }
 
 fn walk(wc: *WalkCtx, dir_path: []const u8, root_dev: ?u64) void {
@@ -74,7 +107,7 @@ fn walk(wc: *WalkCtx, dir_path: []const u8, root_dev: ?u64) void {
                 }
             }
 
-            const st = std.posix.fstatat(dir.fd, name, std.posix.AT.SYMLINK_NOFOLLOW) catch {
+            const st = lstatEntry(dir, name) orelse {
                 wc.allocator.free(full);
                 continue;
             };
@@ -82,7 +115,7 @@ fn walk(wc: *WalkCtx, dir_path: []const u8, root_dev: ?u64) void {
             wc.visitor.visit(.{
                 .path = full,
                 .base = name,
-                .mod_time = @intCast(st.mtim.tv_sec),
+                .mod_time = st.mod_time,
                 .size = 0,
                 .is_dir = true,
             });
@@ -102,7 +135,7 @@ fn walk(wc: *WalkCtx, dir_path: []const u8, root_dev: ?u64) void {
             continue;
         }
 
-        const st = std.posix.fstatat(dir.fd, name, std.posix.AT.SYMLINK_NOFOLLOW) catch {
+        const st = lstatEntry(dir, name) orelse {
             _ = wc.skipped.fetchAdd(1, .monotonic);
             wc.allocator.free(full);
             continue;
@@ -112,7 +145,7 @@ fn walk(wc: *WalkCtx, dir_path: []const u8, root_dev: ?u64) void {
         wc.visitor.visit(.{
             .path = full,
             .base = name,
-            .mod_time = @intCast(st.mtim.tv_sec),
+            .mod_time = st.mod_time,
             .size = st.size,
             .is_dir = false,
         });
