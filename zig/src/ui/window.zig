@@ -1,12 +1,9 @@
 const std = @import("std");
-const c = @cImport({
-    @cInclude("gtk/gtk.h");
-    @cInclude("gdk/gdkx.h");
-    @cInclude("gio/gio.h");
-});
+const c = @import("gtk_c.zig").c;
 const core = @import("core");
 const css = @import("css.zig");
 const launch = @import("launch.zig");
+const settings = @import("settings.zig");
 
 // Visible content size (what the rounded box actually looks like).
 const win_width: c_int = 720;
@@ -57,7 +54,7 @@ const GdkEventKey = extern struct {
 /// since GTK signal callbacks need a stable `gpointer user_data` pointer.
 pub const App = struct {
     allocator: std.mem.Allocator,
-    cfg: *const core.config.Config,
+    cfg: *core.config.Config,
     ix: *core.index.Index,
     win: *c.GtkWidget,
     entry: *c.GtkWidget,
@@ -83,6 +80,13 @@ pub const App = struct {
 
     pub fn setDaemon(self: *App, v: bool) void {
         self.daemon = v;
+    }
+
+    /// Opens the modal settings dialog (blocks until closed, via
+    /// gtk_dialog_run's nested main loop — safe to call from inside our
+    /// own gtk_main()).
+    fn openSettings(self: *App) void {
+        settings.show(self.allocator, self.cfg, self.win);
     }
 
     /// Frees the last set of search results and the App itself. Safe to
@@ -211,6 +215,9 @@ pub const App = struct {
         // symbolic icon name is themeable (follows the system icon theme's
         // colors via the "entry.cct-entry image" CSS rule above).
         c.gtk_entry_set_icon_from_icon_name(@ptrCast(entry), c.GTK_ENTRY_ICON_PRIMARY, "edit-find-symbolic");
+        // Trailing settings (gear) icon — click opens the settings dialog.
+        c.gtk_entry_set_icon_from_icon_name(@ptrCast(entry), c.GTK_ENTRY_ICON_SECONDARY, "preferences-system-symbolic");
+        c.gtk_entry_set_icon_tooltip_text(@ptrCast(entry), c.GTK_ENTRY_ICON_SECONDARY, "Settings");
         addClass(entry, "cct-entry");
         c.gtk_box_pack_start(@ptrCast(box), entry, GFALSE, GFALSE, 0);
 
@@ -264,6 +271,7 @@ pub const App = struct {
 
         connect(entry, "changed", &onChangedCb, self);
         connect(entry, "activate", &onActivateCb, self);
+        connect(entry, "icon-press", &onIconPressCb, self);
         connect(list, "row-activated", &onRowActivatedCb, self);
         connect(win, "key-press-event", &onKeyCb, self);
         connect(win, "destroy", &onDestroyCb, self);
@@ -747,6 +755,20 @@ fn onActivateCb(entry: ?*c.GtkEntry, user_data: c.gpointer) callconv(.C) void {
     appFromData(user_data).onActivate();
 }
 
+// `event` is typed as an opaque pointer rather than `?*c.GdkEvent`: the C
+// union `GdkEvent` embeds `GdkEventKey` by value, and GdkEventKey
+// translates as opaque (see the hand-declared struct above) — Zig can't
+// even name a type that embeds an opaque value inline, so referencing
+// `c.GdkEvent` anywhere (even just as a pointer type here, never
+// dereferenced) fails to compile. We never read this parameter, so an
+// untyped pointer is both sufficient and sidesteps the issue entirely.
+fn onIconPressCb(entry: ?*c.GtkEntry, icon_pos: c.GtkEntryIconPosition, event: ?*anyopaque, user_data: c.gpointer) callconv(.C) void {
+    _ = entry;
+    _ = event;
+    if (icon_pos != c.GTK_ENTRY_ICON_SECONDARY) return;
+    appFromData(user_data).openSettings();
+}
+
 fn onRowActivatedCb(box: ?*c.GtkListBox, row: ?*c.GtkListBoxRow, user_data: c.gpointer) callconv(.C) void {
     _ = box;
     appFromData(user_data).onRowActivated(row orelse return);
@@ -789,7 +811,7 @@ fn debounceTimeoutCb(user_data: c.gpointer) callconv(.C) c.gboolean {
 /// Creates the App and builds the window (calls gtk_init). Caller owns
 /// the returned pointer — free with `App.deinit` once no other thread
 /// can still be touching it (see `App.deinit`'s doc comment).
-pub fn newApp(allocator: std.mem.Allocator, cfg: *const core.config.Config, ix: *core.index.Index) !*App {
+pub fn newApp(allocator: std.mem.Allocator, cfg: *core.config.Config, ix: *core.index.Index) !*App {
     var argc: c_int = 0;
     c.gtk_init(&argc, null);
 
@@ -811,7 +833,7 @@ pub fn newApp(allocator: std.mem.Allocator, cfg: *const core.config.Config, ix: 
     return self;
 }
 
-pub fn run(allocator: std.mem.Allocator, cfg: *const core.config.Config, ix: *core.index.Index) !void {
+pub fn run(allocator: std.mem.Allocator, cfg: *core.config.Config, ix: *core.index.Index) !void {
     const app = try newApp(allocator, cfg, ix);
     defer app.deinit();
     app.show();

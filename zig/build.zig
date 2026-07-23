@@ -124,6 +124,21 @@ pub fn build(b: *std.Build) void {
         linkGtk(b, &window_test.root_module);
         const run_window_test = b.addRunArtifact(window_test);
         test_step.dependOn(&run_window_test.step);
+
+        // Own test root for the same reason as window_test above: nothing
+        // calls settings.show() from a test, so without this Zig's lazy
+        // analysis wouldn't compile-check its body at all via window_test
+        // alone (window.zig only calls it from a GTK callback, never from
+        // a test).
+        const settings_test = b.addTest(.{
+            .root_source_file = b.path("src/ui/settings.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        settings_test.root_module.addImport("core", core_mod);
+        linkGtk(b, &settings_test.root_module);
+        const run_settings_test = b.addRunArtifact(settings_test);
+        test_step.dependOn(&run_settings_test.step);
     }
 
     addInstallUserStep(b);

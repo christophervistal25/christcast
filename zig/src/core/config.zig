@@ -44,12 +44,12 @@ pub const Config = struct {
         self.hotkey = try self.allocator.dupe(u8, v);
     }
 
-    fn clearExcludes(self: *Config) void {
+    pub fn clearExcludes(self: *Config) void {
         for (self.excludes.items) |e| self.allocator.free(e);
         self.excludes.clearRetainingCapacity();
     }
 
-    fn clearScopes(self: *Config) void {
+    pub fn clearScopes(self: *Config) void {
         for (self.scopes.items) |s| self.allocator.free(s.path);
         self.scopes.clearRetainingCapacity();
     }
@@ -239,7 +239,7 @@ pub fn parseInto(allocator: std.mem.Allocator, text: []const u8, c: *Config) !vo
     }
 }
 
-fn writeQuoted(writer: anytype, s: []const u8) !void {
+pub fn writeQuoted(writer: anytype, s: []const u8) !void {
     try writer.writeByte('"');
     for (s) |ch| {
         switch (ch) {
