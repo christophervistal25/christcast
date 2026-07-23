@@ -17,6 +17,9 @@ const core_test_files = [_][]const u8{
     "src/core/scanner.zig",
     "src/core/index.zig",
     "src/core/search.zig",
+    "src/core/watcher.zig",
+    "src/core/ipc.zig",
+    "src/core/daemon.zig",
 };
 
 pub fn build(b: *std.Build) void {

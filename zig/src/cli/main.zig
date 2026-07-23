@@ -3,12 +3,14 @@ const core = @import("core");
 
 fn printUsage() void {
     std.debug.print(
-        \\chriscast-core: exercises the core library end-to-end without the daemon or UI.
+        \\chriscast-core: exercises the core library and daemon end-to-end; no GTK overlay/hotkey yet.
         \\
         \\Usage:
         \\  chriscast-core index               build an index from config and save it
         \\  chriscast-core search <query>      load the saved index and print ranked results
         \\  chriscast-core bench <query> [n]   load once, time n in-memory searches (default 1000)
+        \\  chriscast-core daemon              run in the foreground: watch files, serve queries over IPC
+        \\  chriscast-core query <text>        ask a running daemon to search, print results
         \\
     , .{});
 }
@@ -94,6 +96,27 @@ fn runBench(allocator: std.mem.Allocator, query: []const u8, n: usize) !void {
     });
 }
 
+fn runDaemon(allocator: std.mem.Allocator) !void {
+    core.daemon.run(allocator) catch |err| switch (err) {
+        error.NoIndex => std.process.exit(1),
+        else => return err,
+    };
+}
+
+fn runQuery(allocator: std.mem.Allocator, text: []const u8) !void {
+    const sock_path = try core.ipc.socketPath(allocator);
+    defer allocator.free(sock_path);
+
+    const stdout = std.io.getStdOut().writer();
+    core.ipc.query(sock_path, text, stdout) catch |err| switch (err) {
+        error.ConnectionRefused, error.FileNotFound => {
+            std.debug.print("no daemon running (socket: {s}) — run `chriscast-core daemon` first\n", .{sock_path});
+            std.process.exit(1);
+        },
+        else => return err,
+    };
+}
+
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     defer _ = gpa.deinit();
@@ -123,6 +146,14 @@ pub fn main() !void {
         }
         const n: usize = if (args.len >= 4) try std.fmt.parseInt(usize, args[3], 10) else 1000;
         try runBench(allocator, args[2], n);
+    } else if (std.mem.eql(u8, cmd, "daemon")) {
+        try runDaemon(allocator);
+    } else if (std.mem.eql(u8, cmd, "query")) {
+        if (args.len < 3) {
+            printUsage();
+            std.process.exit(1);
+        }
+        try runQuery(allocator, args[2]);
     } else {
         printUsage();
         std.process.exit(1);

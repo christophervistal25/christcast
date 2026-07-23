@@ -66,6 +66,21 @@ pub const Index = struct {
         try self.trigram.delete(key, id);
         self.store.tombstone(id);
     }
+
+    /// Locked accessors for callers outside index.zig (e.g. the daemon,
+    /// tests) — reaching into `ix.store` directly from other files races
+    /// against upsert()/remove() holding `self.mu`.
+    pub fn len(self: *Index) usize {
+        self.mu.lockShared();
+        defer self.mu.unlockShared();
+        return self.store.len();
+    }
+
+    pub fn idByPath(self: *Index, path: []const u8) ?store.FileId {
+        self.mu.lockShared();
+        defer self.mu.unlockShared();
+        return self.store.idByPath(path);
+    }
 };
 
 const BuildCtx = struct {

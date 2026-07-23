@@ -9,3 +9,6 @@ pub const config = @import("config.zig");
 pub const scanner = @import("scanner.zig");
 pub const index = @import("index.zig");
 pub const search = @import("search.zig");
+pub const watcher = @import("watcher.zig");
+pub const ipc = @import("ipc.zig");
+pub const daemon = @import("daemon.zig");
